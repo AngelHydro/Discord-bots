@@ -323,11 +323,9 @@ async function load(id) {
 
 async function older() {
   const id = current;
-  const res = await fetch(`/api/channels/${id}/messages` + (oldest ? `?before=${oldest}` : '')).catch(() => null);
-  const failed = !res ? OFFLINE : res.ok ? '' : (await res.text()) || `Erreur ${res.status}`;
-  const msgs = failed ? [] : await res.json();
+  const { error, data: msgs } = await api(`/api/channels/${id}/messages` + (oldest ? `?before=${oldest}` : ''));
   if (id !== current) return;
-  if (failed) { showError(failed); return; }
+  if (error) { showError(error); return; }
   document.getElementById('more')?.remove();
   const h = log.scrollHeight;
   log.prepend(...msgs.map(render));
@@ -347,13 +345,11 @@ form.onsubmit = async e => {
   if (!q || !current) return;
   const id = current;
   searching = true; log.textContent = 'Recherche…';
-  const res = await fetch(`/api/channels/${id}/search?q=${encodeURIComponent(q)}`).catch(() => null);
-  const failed = !res ? OFFLINE : res.ok ? '' : (await res.text()) || `Erreur ${res.status}`;
-  const msgs = failed ? [] : await res.json();
+  const { error, data: msgs = [] } = await api(`/api/channels/${id}/search?q=${encodeURIComponent(q)}`);
   if (id !== current || !searching) return;
   log.innerHTML = '';
   const b = document.createElement('div'); b.className = 'banner';
-  b.textContent = failed || `${msgs.length} résultat(s) pour « ${q} »`;
+  b.textContent = error || `${msgs.length} résultat(s) pour « ${q} »`;
   const back = document.createElement('button'); back.textContent = 'Retour'; back.onclick = () => load(id);
   b.append(back); log.append(b, ...msgs.map(render));
 };
@@ -362,7 +358,6 @@ form.onsubmit = async e => {
 const composer = document.getElementById('composer'), input = composer.querySelector('textarea');
 const modeBar = document.getElementById('mode'), filesBar = document.getElementById('files');
 const fileInput = document.getElementById('file-input'), sendError = document.getElementById('send-error');
-const OFFLINE = 'Le bot ne répond pas : vérifie qu\'il est toujours lancé.';
 const drafts = {}; // texte commencé, par salon
 let mode = {}; // {}, { reply: message } ou { edit: message }
 
@@ -402,12 +397,13 @@ function switchComposer(id) {
   setInput(drafts[id] || '');
 }
 
-// Renvoie le texte de l'erreur, ou '' si tout va bien. X-Viewer : exigé par le serveur contre les requêtes d'autres sites.
-async function call(method, url, body) {
+// Renvoie { error } ou { data }. X-Viewer : exigé par le serveur contre les requêtes d'écriture d'autres sites.
+async function api(url, options) {
   try {
-    const res = await fetch(url, { method, body, headers: { 'X-Viewer': '1' } });
-    return res.ok ? '' : (await res.text()) || `Erreur ${res.status}`;
-  } catch { return OFFLINE; }
+    const res = await fetch(url, { ...options, headers: { 'X-Viewer': '1' } });
+    if (!res.ok) return { error: (await res.text()) || `Erreur ${res.status}` };
+    return { data: res.status === 204 ? undefined : await res.json() };
+  } catch { return { error: 'Le bot ne répond pas : vérifie qu\'il est toujours lancé.' }; }
 }
 
 const sendButton = composer.querySelector('[type=submit]');
@@ -420,7 +416,7 @@ composer.onsubmit = async e => {
   if (reply) data.append('reply', reply.id);
   if (!edit) for (const f of fileInput.files) data.append('files', f);
   sendButton.disabled = input.readOnly = true;
-  const error = await call(edit ? 'PATCH' : 'POST', `/api/channels/${id}/messages` + (edit ? `/${edit.id}` : ''), data);
+  const { error } = await api(`/api/channels/${id}/messages` + (edit ? `/${edit.id}` : ''), { method: edit ? 'PATCH' : 'POST', body: data });
   sendButton.disabled = input.readOnly = false;
   if (id !== current) { // salon changé pendant l'envoi : le brouillon n'est gardé qu'en cas d'échec
     if (error) alert(`${titles[id]} : ${error}`); else if (!edit) drafts[id] = '';
@@ -439,7 +435,7 @@ input.onkeydown = e => {
 
 async function removeMessage(m) {
   if (!confirm('Supprimer ce message ?')) return;
-  const error = await call('DELETE', `/api/channels/${m.channel}/messages/${m.id}`);
+  const { error } = await api(`/api/channels/${m.channel}/messages/${m.id}`, { method: 'DELETE' });
   if (error) showError(error);
   else if (mode.edit?.id === m.id || mode.reply?.id === m.id) setMode({});
 }
