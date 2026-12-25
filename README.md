@@ -1,21 +1,35 @@
 # Discord Viewer
 
-Bot Discord qui affiche les messages des salons dans une page web façon chat (historique + direct).
+Bot Discord qui affiche les messages des salons dans une page web façon chat (historique + direct)
+et permet d'y écrire au nom du bot. Fonctionne sous Windows, Mac et Linux.
 
 Fonctions : historique complet, messages en direct, réponses, réactions, messages modifiés / supprimés,
 recherche par mot ou auteur (sur les 2000 derniers messages du salon), fils et forums, mise en forme Discord
 (gras, liens, code, mentions, emojis…), compteur de non-lus, notifications sur le téléphone,
-membres du serveur avec leur statut et activité, salons vocaux avec les personnes connectées.
+membres du serveur avec leur statut et activité, salons vocaux avec les personnes connectées, envoi de messages et de fichiers, réponses,
+modification et suppression des messages du bot.
 
 ## 1. Créer le bot
 1. https://discord.com/developers/applications → *New Application* → onglet **Bot** → *Reset Token* (copie-le, garde-le secret).
    ⚠️ Ce n'est **pas** la « Public Key » de l'onglet General Information : celle-là ne sert pas ici.
 2. Même onglet, section *Privileged Gateway Intents* : active **Presence Intent**, **Server Members Intent**
    et **Message Content Intent** (statuts des membres, liste des membres, contenu des messages).
-3. Onglet **OAuth2 → URL Generator** : scope `bot`, permissions `View Channels` + `Read Message History`.
+3. Onglet **OAuth2 → URL Generator** : scope `bot`, permissions `View Channels` + `Read Message History`,
+   et pour écrire : `Send Messages` + `Send Messages in Threads` + `Attach Files`.
 4. Envoie l'URL générée à un admin du serveur pour qu'il invite le bot.
 
+   Bot déjà invité en lecture seule ? Un admin peut simplement ajouter ces permissions au rôle du bot.
+
 ## 2. Lancer
+**Mac** : installe [Python](https://www.python.org/downloads/) (3.10 ou plus), mets le dossier du projet dans ton dossier
+personnel (pas dans Bureau, Documents ou Téléchargements), puis double-clique sur `lancer.command`.
+La première fois, il installe tout et ouvre le fichier `.env` à remplir (token + mot de passe) ; enregistre-le et relance.
+- Si macOS bloque l'ouverture : *Réglages Système → Confidentialité et sécurité → Ouvrir quand même*.
+- Démarrage automatique (sans fenêtre) : double-clique une fois sur `demarrage-auto.command`,
+  et une deuxième fois pour désactiver. Les erreurs éventuelles vont dans `viewer.log`.
+- Le bot empêche la mise en veille automatique, mais **capot fermé, le Mac s'endort et le bot se déconnecte**.
+
+**Windows / Linux** (Python 3.10 ou plus) :
 ```bash
 pip install -r requirements.txt
 ```
@@ -24,9 +38,16 @@ Puis copie `.env.example` en `.env` et remplis-le (token + mot de passe). Ce fic
 **Windows** : double-clique sur `lancer.bat`.
 Pour qu'il se lance tout seul à chaque démarrage du PC (sans fenêtre) : double-clique une fois sur
 `demarrage-auto.bat`. Re-double-clique dessus pour désactiver. Les erreurs éventuelles vont dans `viewer.log`.
-**Linux / Mac** : `python viewer/bot.py`
+**Linux** : `python viewer/bot.py`
 
 Ouvre http://localhost:8080 (identifiant au choix, mot de passe = `VIEWER_PASSWORD`).
+
+### Écrire
+Ouvre un salon et tape en bas de la page : Entrée envoie, Maj+Entrée va à la ligne (sur téléphone : bouton *Envoyer*).
+📎 joint des fichiers (10 maximum). Sur chaque message : ↩ répondre, et sur ceux du bot : ✏️ modifier, 🗑️ supprimer.
+
+Les messages partent **au nom du bot**, pas de ton compte. `@everyone`, `@here` et les rôles ne notifient personne ;
+pour mentionner quelqu'un, écris `<@son ID>`. Toute personne ayant le mot de passe de la page peut écrire : choisis-le solide.
 
 ## 3. Depuis un téléphone
 - **Même Wi-Fi que le PC** : ouvre l'adresse `http://192.168.x.x:8080` affichée au démarrage.

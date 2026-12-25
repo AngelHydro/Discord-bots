@@ -1,1 +1,2 @@
 discord.py>=2.4
+certifi; sys_platform == "darwin"
