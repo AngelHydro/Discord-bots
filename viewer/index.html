@@ -82,7 +82,7 @@
   @media (max-width:900px) { #close-members { display:block; } }
   body.no-members aside { display:none; }
   @media (max-width:900px) { aside { position:fixed; right:0; top:0; bottom:0; z-index:5; box-shadow:-4px 0 12px rgba(0,0,0,.4); } body:not(.no-members) aside { padding-top:calc(8px + env(safe-area-inset-top)); } }
-  .msg > div { min-width:0; flex:1; }
+  .msg > div:not(.actions) { min-width:0; flex:1; }
   .actions { display:flex; gap:2px; align-self:flex-start; opacity:0; }
   .msg:hover .actions, .actions:focus-within { opacity:1; }
   @media (hover:none) { .actions { opacity:.6; } }
@@ -366,6 +366,7 @@ input.oninput = () => setInput(input.value);
 function showError(text) { sendError.textContent = text; sendError.hidden = !text; }
 
 function setMode(next) {
+  if (sendButton.disabled && (next.edit || next.reply)) return; // envoi en cours : la fin de l'envoi viderait la nouvelle saisie
   if (mode.edit) setInput(drafts[current] || ''); // on retrouve le brouillon mis de côté
   if (next.edit) { drafts[current] = input.value; setInput(next.edit.content); clearFiles(); }
   mode = next;
