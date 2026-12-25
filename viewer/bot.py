@@ -6,7 +6,14 @@ import hmac
 import json
 import os
 import socket
+import subprocess
+import sys
 from pathlib import Path
+
+if sys.platform == "darwin":
+    # Le Python de python.org n'a pas de certificats SSL sur Mac. À régler avant d'importer aiohttp, qui les lit aussitôt.
+    import certifi
+    os.environ.setdefault("SSL_CERT_FILE", certifi.where())
 
 import aiohttp
 import discord
@@ -60,6 +67,9 @@ NOTIFY_CHANNELS = set(csv_env("NOTIFY_CHANNELS"))  # noms ou IDs ; vide = tous
 NOTIFY_KEYWORDS = csv_env("NOTIFY_KEYWORDS")  # vide = tous les messages
 
 READABLE = (discord.TextChannel, discord.Thread, discord.VoiceChannel, discord.StageChannel)  # salons vocaux : leur chat texte
+MAX_CONTENT = 2000  # limites Discord pour un bot
+MAX_FILES = 10
+MAX_UPLOAD = 100 * 1024 * 1024  # par envoi ; Discord applique en plus sa propre limite par fichier
 OFFLINE_SHOWN = 200  # ponytail: liste hors ligne tronquée, les gros serveurs en ont des milliers
 
 intents = discord.Intents.default()
@@ -67,7 +77,12 @@ intents.message_content = True  # à activer aussi dans le Developer Portal
 intents.members = True  # "Server Members Intent" dans le Developer Portal
 intents.presences = True  # "Presence Intent" dans le Developer Portal
 # Statut "invisible" : le bot apparaît hors ligne dans la liste des membres (il y figure toujours).
-client = discord.Client(intents=intents, status=discord.Status.invisible)
+# Un message envoyé depuis la page peut mentionner quelqu'un, mais jamais @everyone, @here ou un rôle.
+client = discord.Client(
+    intents=intents,
+    status=discord.Status.invisible,
+    allowed_mentions=discord.AllowedMentions(everyone=False, roles=False),
+)
 listeners: set[asyncio.Queue] = set()
 http: aiohttp.ClientSession | None = None
 pending: set[asyncio.Task] = set()
@@ -97,6 +112,7 @@ def to_json(m: discord.Message) -> dict:
         "author": m.author.display_name,
         "avatar": m.author.display_avatar.url,
         "bot": m.author.bot,
+        "mine": m.author == client.user,  # modifiable / supprimable depuis la page
         "content": m.content,  # brut, mis en forme par format.js
         "text": m.clean_content,  # texte simple (recherche)
         "mentions": {
@@ -189,6 +205,10 @@ def password_ok(header: str, password: str) -> bool:
 async def auth(request, handler):
     if request.path not in PUBLIC and not password_ok(request.headers.get("Authorization", ""), PASSWORD):
         return web.Response(status=401, headers={"WWW-Authenticate": 'Basic realm="viewer"'})
+    # Le navigateur renvoie le mot de passe tout seul : sans cet en-tête, qu'un autre site ne peut pas ajouter,
+    # n'importe quelle page ouverte pourrait écrire à ta place.
+    if request.method not in ("GET", "HEAD") and "X-Viewer" not in request.headers:
+        return web.Response(status=403, text="Requête refusée.")
     return await handler(request)
 
 
@@ -318,6 +338,81 @@ async def messages(request):
     # Historique complet possible, y compris avant l'arrivée du bot (paquets de 50).
     msgs = [to_json(m) async for m in channel.history(limit=50, before=before)]
     return web.json_response(msgs[::-1])
+
+
+def check_content(value, required: bool = True) -> str:
+    text = value.strip() if isinstance(value, str) else ""
+    if required and not text:
+        raise web.HTTPBadRequest(text="Message vide.")
+    if len(text) > MAX_CONTENT:
+        raise web.HTTPBadRequest(text=f"Message trop long ({MAX_CONTENT} caractères maximum).")
+    return text
+
+
+def discord_error(e: discord.HTTPException) -> web.HTTPException:
+    """Erreur Discord -> message lisible dans la page."""
+    if isinstance(e, discord.Forbidden):
+        return web.HTTPForbidden(text="Le bot n'a pas la permission de faire ça dans ce salon.")
+    if isinstance(e, discord.NotFound):
+        return web.HTTPNotFound(text="Message ou salon introuvable.")
+    if e.status == 413:
+        return web.HTTPBadRequest(text="Fichier trop lourd pour Discord.")
+    return web.HTTPBadGateway(text=f"Discord a refusé : {e.text or e.status}")
+
+
+async def send_message(request):
+    channel = await text_channel(request)
+    form = await request.post()
+    uploads = [f for f in form.getall("files", []) if isinstance(f, web.FileField)]
+    if len(uploads) > MAX_FILES:
+        raise web.HTTPBadRequest(text=f"{MAX_FILES} fichiers maximum par message.")
+    content = check_content(form.get("content"), required=not uploads)
+    options = {}
+    if form.get("reply"):
+        try:
+            options["reference"] = channel.get_partial_message(int(form["reply"]))
+        except (TypeError, ValueError):
+            raise web.HTTPBadRequest(text="Réponse invalide.")
+    if uploads:
+        options["files"] = [discord.File(f.file, filename=f.filename) for f in uploads]
+    try:
+        m = await channel.send(content or None, **options)
+    except discord.HTTPException as e:
+        raise discord_error(e)
+    return web.json_response({"id": str(m.id)})  # l'affichage passe par on_message, comme pour tout le monde
+
+
+async def own_message(request) -> discord.Message:
+    """Message du bot visé par la requête. Ceux des autres sont refusés, même si le bot a le droit de les supprimer."""
+    channel = await text_channel(request)
+    try:
+        m = await channel.fetch_message(int(request.match_info["mid"]))
+    except ValueError:
+        raise web.HTTPBadRequest()
+    except discord.HTTPException as e:
+        raise discord_error(e)
+    if m.author != client.user:
+        raise web.HTTPForbidden(text="Ce message n'a pas été envoyé par le bot.")
+    return m
+
+
+async def edit_message(request):
+    content = check_content((await request.post()).get("content"))
+    m = await own_message(request)
+    try:
+        await m.edit(content=content)
+    except discord.HTTPException as e:
+        raise discord_error(e)
+    return web.Response(status=204)
+
+
+async def delete_message(request):
+    m = await own_message(request)
+    try:
+        await m.delete()
+    except discord.HTTPException as e:
+        raise discord_error(e)
+    return web.Response(status=204)
 
 
 async def search(request):
@@ -494,10 +589,8 @@ async def on_raw_bulk_message_delete(p: discord.RawBulkMessageDeleteEvent):
         broadcast({"type": "delete", "id": str(mid), "channel": str(p.channel_id)})
 
 
-async def main():
-    if not TOKEN or not PASSWORD:
-        raise SystemExit("Définis DISCORD_TOKEN et VIEWER_PASSWORD (dans le fichier .env).")
-    app = web.Application(middlewares=[auth])
+def make_app() -> web.Application:
+    app = web.Application(middlewares=[auth], client_max_size=MAX_UPLOAD)
     app.add_routes([
         web.get("/", index),
         web.get("/manifest.json", manifest),
@@ -507,10 +600,19 @@ async def main():
         web.get("/api/guilds/{id}/members", members),
         web.get("/api/channels", channels),
         web.get("/api/channels/{id}/messages", messages),
+        web.post("/api/channels/{id}/messages", send_message),
+        web.patch("/api/channels/{id}/messages/{mid}", edit_message),
+        web.delete("/api/channels/{id}/messages/{mid}", delete_message),
         web.get("/api/channels/{id}/search", search),
         web.get("/api/stream", stream),
     ])
-    runner = web.AppRunner(app)
+    return app
+
+
+async def main():
+    if not TOKEN or not PASSWORD:
+        raise SystemExit("Définis DISCORD_TOKEN et VIEWER_PASSWORD (dans le fichier .env).")
+    runner = web.AppRunner(make_app())
     await runner.setup()
     try:
         await web.TCPSite(runner, "0.0.0.0", PORT).start()
@@ -527,10 +629,15 @@ async def main():
     print(f"Depuis un téléphone sur le même Wi-Fi : http://{lan_ip()}:{PORT}")
     if NTFY_TOPIC:
         print(f"Notifications ntfy actives (topic : {NTFY_TOPIC})")
+    if sys.platform == "darwin":
+        # Empêche la mise en veille automatique du Mac tant que ce processus tourne (fermer le capot l'endort quand même).
+        subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())])
     global http
     try:
         async with aiohttp.ClientSession() as http, client:
             await client.start(TOKEN)
+    except discord.LoginFailure:
+        raise SystemExit("Discord refuse le token : vérifie DISCORD_TOKEN dans le fichier .env.")
     except discord.PrivilegedIntentsRequired:
         raise SystemExit(
             "Discord refuse la connexion : active les options du bot dans le Developer Portal\n"

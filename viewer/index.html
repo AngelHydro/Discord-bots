@@ -82,6 +82,23 @@
   @media (max-width:900px) { #close-members { display:block; } }
   body.no-members aside { display:none; }
   @media (max-width:900px) { aside { position:fixed; right:0; top:0; bottom:0; z-index:5; box-shadow:-4px 0 12px rgba(0,0,0,.4); } body:not(.no-members) aside { padding-top:calc(8px + env(safe-area-inset-top)); } }
+  .msg > div { min-width:0; flex:1; }
+  .actions { display:flex; gap:2px; align-self:flex-start; opacity:0; }
+  .msg:hover .actions, .actions:focus-within { opacity:1; }
+  @media (hover:none) { .actions { opacity:.6; } }
+  .msg.deleted .actions { display:none; }
+  .actions button, #composer button { background:none; border:0; color:var(--muted); border-radius:4px; padding:4px 8px; font:inherit; cursor:pointer; }
+  .actions button:hover, #composer button:hover { background:var(--hover); color:var(--text); }
+  #composer { padding:8px 16px 12px; }
+  #composer .row { display:flex; align-items:flex-end; gap:4px; background:#383a40; border-radius:8px; padding:4px; }
+  #composer textarea { flex:1; min-width:0; background:none; color:var(--text); border:0; padding:5px 4px; font:inherit; font-size:16px; resize:none; max-height:30vh; }
+  #composer .row button { padding:6px 10px; }
+  #composer button[type=submit] { background:var(--accent); color:#fff; }
+  #composer button:disabled { opacity:.5; cursor:default; }
+  .context { display:flex; align-items:center; color:var(--muted); font-size:13px; padding-bottom:4px; }
+  .context span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #send-error { color:#fa777c; font-size:13px; padding-bottom:4px; }
+  [hidden] { display:none !important; }
   @media (max-width:640px) { body { flex-direction:column; } nav { width:100%; max-height:30vh; } aside { width:85vw; } }
 </style>
 </head>
@@ -94,6 +111,17 @@
     <button id="toggle-members" title="Membres" aria-label="Afficher / masquer les membres">👥</button>
   </header>
   <div id="log"></div>
+  <form id="composer" hidden>
+    <div id="send-error" role="alert" hidden></div>
+    <div id="mode" class="context" hidden><span></span><button type="button" aria-label="Annuler">✕</button></div>
+    <div id="files" class="context" hidden><span></span><button type="button" aria-label="Retirer les fichiers">✕</button></div>
+    <div class="row">
+      <button type="button" id="attach" title="Joindre des fichiers" aria-label="Joindre des fichiers">📎</button>
+      <input type="file" id="file-input" multiple hidden>
+      <textarea rows="1" maxlength="2000" placeholder="Écrire en tant que bot…" aria-label="Message"></textarea>
+      <button type="submit">Envoyer</button>
+    </div>
+  </form>
 </main>
 <aside aria-label="Membres"><button id="close-members">✕ Fermer</button><div id="members"></div></aside>
 <script src="/format.js"></script>
@@ -135,7 +163,17 @@ function render(m) {
     }
     body.append(rs);
   }
-  row.append(av, body);
+  const actions = document.createElement('div'); actions.className = 'actions';
+  const action = (icon, label, fn) => {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = icon; b.title = label; b.setAttribute('aria-label', label);
+    b.onclick = fn; actions.append(b);
+  };
+  action('↩', 'Répondre', () => setMode({ reply: m }));
+  if (m.mine) {
+    action('✏️', 'Modifier', () => setMode({ edit: m }));
+    action('🗑️', 'Supprimer', () => removeMessage(m));
+  }
+  row.append(av, body, actions);
   return row;
 }
 
@@ -272,6 +310,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && cu
 
 async function load(id) {
   const name = titles[id] || '';
+  switchComposer(id);
   current = id; oldest = null; searching = false; log.innerHTML = '';
   if (guildOf[id] && guildOf[id] !== currentGuild) { currentGuild = guildOf[id]; loadMembers(); }
   document.getElementById('title').textContent = name;
@@ -315,6 +354,89 @@ form.onsubmit = async e => {
   b.append(back); log.append(b, ...msgs.map(render));
 };
 
+// ---- Écrire : envoyer, répondre, modifier, supprimer
+const composer = document.getElementById('composer'), input = composer.querySelector('textarea');
+const modeBar = document.getElementById('mode'), filesBar = document.getElementById('files');
+const fileInput = document.getElementById('file-input'), sendError = document.getElementById('send-error');
+const drafts = {}; // texte commencé, par salon
+let mode = {}; // {}, { reply: message } ou { edit: message }
+
+function setInput(text) { input.value = text; input.style.height = 'auto'; input.style.height = input.scrollHeight + 'px'; }
+input.oninput = () => setInput(input.value);
+function showError(text) { sendError.textContent = text; sendError.hidden = !text; }
+
+function setMode(next) {
+  if (mode.edit) setInput(drafts[current] || ''); // on retrouve le brouillon mis de côté
+  if (next.edit) { drafts[current] = input.value; setInput(next.edit.content); clearFiles(); }
+  mode = next;
+  const m = next.edit || next.reply;
+  modeBar.hidden = !m;
+  modeBar.querySelector('span').textContent = next.edit ? 'Modification du message' : m ? `Réponse à ${m.author} : ${m.text}` : '';
+  document.getElementById('attach').hidden = !!next.edit;
+  showError('');
+  if (m) input.focus();
+}
+
+function clearFiles() { fileInput.value = ''; fileInput.onchange(); }
+fileInput.onchange = () => {
+  filesBar.hidden = !fileInput.files.length;
+  filesBar.querySelector('span').textContent = '📎 ' + [...fileInput.files].map(f => f.name).join(', ');
+};
+document.getElementById('attach').onclick = () => fileInput.click();
+filesBar.querySelector('button').onclick = clearFiles;
+modeBar.querySelector('button').onclick = () => setMode({});
+
+function switchComposer(id) {
+  composer.hidden = false;
+  if (id === current) return;
+  setMode({});
+  if (current) drafts[current] = input.value;
+  clearFiles();
+  setInput(drafts[id] || '');
+}
+
+// Renvoie le texte de l'erreur, ou '' si tout va bien. X-Viewer : exigé par le serveur contre les requêtes d'autres sites.
+async function call(method, url, body) {
+  try {
+    const res = await fetch(url, { method, body, headers: { 'X-Viewer': '1' } });
+    return res.ok ? '' : (await res.text()) || `Erreur ${res.status}`;
+  } catch { return 'Le bot ne répond pas : vérifie qu\'il est toujours lancé.'; }
+}
+
+let sending = false;
+composer.onsubmit = async e => {
+  e.preventDefault();
+  const id = current, { edit, reply } = mode, content = input.value.trim();
+  if (sending || (!content && (edit || !fileInput.files.length))) return;
+  const data = new FormData(); data.append('content', content);
+  if (reply) data.append('reply', reply.id);
+  if (!edit) for (const f of fileInput.files) data.append('files', f);
+  const button = composer.querySelector('[type=submit]');
+  sending = button.disabled = input.readOnly = true;
+  const error = await call(edit ? 'PATCH' : 'POST', `/api/channels/${id}/messages` + (edit ? `/${edit.id}` : ''), data);
+  sending = button.disabled = input.readOnly = false;
+  if (id !== current) { // salon changé pendant l'envoi : le brouillon n'est gardé qu'en cas d'échec
+    if (error) alert(`${titles[id]} : ${error}`); else if (!edit) drafts[id] = '';
+    return;
+  }
+  if (error) { showError(error); return; }
+  if (!edit) { setInput(''); clearFiles(); }
+  setMode({});
+  if (searching) load(id); // pour voir le message envoyé
+};
+input.onkeydown = e => {
+  // Sur téléphone, Entrée va à la ligne : le bouton sert à envoyer. isComposing : saisie d'accents en cours.
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !matchMedia('(hover:none)').matches) { e.preventDefault(); composer.requestSubmit(); }
+  if (e.key === 'Escape') setMode({});
+};
+
+async function removeMessage(m) {
+  if (!confirm('Supprimer ce message ?')) return;
+  const error = await call('DELETE', `/api/channels/${m.channel}/messages/${m.id}`);
+  if (error) showError(error);
+  else if (mode.edit?.id === m.id || mode.reply?.id === m.id) setMode({});
+}
+
 (async () => {
   await buildNav();
   new EventSource('/api/stream').onmessage = e => {
@@ -333,7 +455,7 @@ form.onsubmit = async e => {
     if (searching) return;
     const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 50;
     log.append(render(m));
-    if (atBottom) log.scrollTop = log.scrollHeight;
+    if (atBottom || m.mine) log.scrollTop = log.scrollHeight;
   };
 })();
 </script>
