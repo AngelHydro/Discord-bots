@@ -95,7 +95,6 @@ class FakeChannel:
         if self.fail:
             raise self.fail
         self.sent.append((content, reference, [(f.filename, f.fp.read()) for f in files]))
-        return NS(id=99)
 
     async def fetch_message(self, mid):
         async def edit(content):
@@ -131,12 +130,12 @@ async def test_write():
         assert await status("POST", url, content="x", reply="abc") == 400
         assert not ch.sent and not ch.log  # rien n'est parti
 
-        assert await status("POST", url, content=" salut\nça va ") == 200
-        assert await status("POST", url, content="é" * 2000, reply="7") == 200
+        assert await status("POST", url, content=" salut\nça va ") == 204
+        assert await status("POST", url, content="é" * 2000, reply="7") == 204
         form = aiohttp.FormData({"content": ""}, quote_fields=False)  # nom de fichier brut, comme un navigateur
         form.add_field("files", b"\x00" * 2_000_000, filename="été.png")  # au-delà de la limite aiohttp par défaut (1 Mo)
         async with c.post(url, data=form, headers=good) as r:
-            assert r.status == 200, await r.text()
+            assert r.status == 204, await r.text()
         assert ch.sent == [("salut\nça va", None, []), ("é" * 2000, 7, []), (None, None, [("été.png", b"\x00" * 2_000_000)])]
         form = aiohttp.FormData()
         for i in range(11):

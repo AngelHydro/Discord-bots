@@ -403,18 +403,17 @@ async function call(method, url, body) {
   } catch { return 'Le bot ne répond pas : vérifie qu\'il est toujours lancé.'; }
 }
 
-let sending = false;
+const sendButton = composer.querySelector('[type=submit]');
 composer.onsubmit = async e => {
   e.preventDefault();
   const id = current, { edit, reply } = mode, content = input.value.trim();
-  if (sending || (!content && (edit || !fileInput.files.length))) return;
+  if (sendButton.disabled || (!content && (edit || !fileInput.files.length))) return;
   const data = new FormData(); data.append('content', content);
   if (reply) data.append('reply', reply.id);
   if (!edit) for (const f of fileInput.files) data.append('files', f);
-  const button = composer.querySelector('[type=submit]');
-  sending = button.disabled = input.readOnly = true;
+  sendButton.disabled = input.readOnly = true;
   const error = await call(edit ? 'PATCH' : 'POST', `/api/channels/${id}/messages` + (edit ? `/${edit.id}` : ''), data);
-  sending = button.disabled = input.readOnly = false;
+  sendButton.disabled = input.readOnly = false;
   if (id !== current) { // salon changé pendant l'envoi : le brouillon n'est gardé qu'en cas d'échec
     if (error) alert(`${titles[id]} : ${error}`); else if (!edit) drafts[id] = '';
     return;

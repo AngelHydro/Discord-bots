@@ -209,7 +209,10 @@ async def auth(request, handler):
     # n'importe quelle page ouverte pourrait écrire à ta place.
     if request.method not in ("GET", "HEAD") and "X-Viewer" not in request.headers:
         return web.Response(status=403, text="Requête refusée.")
-    return await handler(request)
+    try:
+        return await handler(request)
+    except discord.HTTPException as e:
+        raise discord_error(e)
 
 
 async def index(_):
@@ -305,11 +308,7 @@ async def archived(request):
         raise web.HTTPBadRequest()
     if not isinstance(forum, discord.ForumChannel):
         raise web.HTTPNotFound()
-    try:
-        threads = [thread_json(t) async for t in forum.archived_threads(limit=50)]
-    except discord.Forbidden:
-        raise web.HTTPForbidden()
-    return web.json_response(threads)
+    return web.json_response([thread_json(t) async for t in forum.archived_threads(limit=50)])
 
 
 async def text_channel(request) -> discord.TextChannel | discord.Thread:
@@ -375,11 +374,8 @@ async def send_message(request):
             raise web.HTTPBadRequest(text="Réponse invalide.")
     if uploads:
         options["files"] = [discord.File(f.file, filename=f.filename) for f in uploads]
-    try:
-        m = await channel.send(content or None, **options)
-    except discord.HTTPException as e:
-        raise discord_error(e)
-    return web.json_response({"id": str(m.id)})  # l'affichage passe par on_message, comme pour tout le monde
+    await channel.send(content or None, **options)
+    return web.Response(status=204)  # l'affichage passe par on_message, comme pour tout le monde
 
 
 async def own_message(request) -> discord.Message:
@@ -389,8 +385,6 @@ async def own_message(request) -> discord.Message:
         m = await channel.fetch_message(int(request.match_info["mid"]))
     except ValueError:
         raise web.HTTPBadRequest()
-    except discord.HTTPException as e:
-        raise discord_error(e)
     if m.author != client.user:
         raise web.HTTPForbidden(text="Ce message n'a pas été envoyé par le bot.")
     return m
@@ -398,20 +392,12 @@ async def own_message(request) -> discord.Message:
 
 async def edit_message(request):
     content = check_content((await request.post()).get("content"))
-    m = await own_message(request)
-    try:
-        await m.edit(content=content)
-    except discord.HTTPException as e:
-        raise discord_error(e)
+    await (await own_message(request)).edit(content=content)
     return web.Response(status=204)
 
 
 async def delete_message(request):
-    m = await own_message(request)
-    try:
-        await m.delete()
-    except discord.HTTPException as e:
-        raise discord_error(e)
+    await (await own_message(request)).delete()
     return web.Response(status=204)
 
 
