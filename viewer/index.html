@@ -323,8 +323,11 @@ async function load(id) {
 
 async function older() {
   const id = current;
-  const msgs = await (await fetch(`/api/channels/${id}/messages` + (oldest ? `?before=${oldest}` : ''))).json();
+  const res = await fetch(`/api/channels/${id}/messages` + (oldest ? `?before=${oldest}` : '')).catch(() => null);
+  const failed = !res ? OFFLINE : res.ok ? '' : (await res.text()) || `Erreur ${res.status}`;
+  const msgs = failed ? [] : await res.json();
   if (id !== current) return;
+  if (failed) { showError(failed); return; }
   document.getElementById('more')?.remove();
   const h = log.scrollHeight;
   log.prepend(...msgs.map(render));
@@ -344,12 +347,13 @@ form.onsubmit = async e => {
   if (!q || !current) return;
   const id = current;
   searching = true; log.textContent = 'Recherche…';
-  const res = await fetch(`/api/channels/${id}/search?q=${encodeURIComponent(q)}`);
+  const res = await fetch(`/api/channels/${id}/search?q=${encodeURIComponent(q)}`).catch(() => null);
+  const failed = !res ? OFFLINE : res.ok ? '' : (await res.text()) || `Erreur ${res.status}`;
+  const msgs = failed ? [] : await res.json();
   if (id !== current || !searching) return;
-  const msgs = res.ok ? await res.json() : [];
   log.innerHTML = '';
   const b = document.createElement('div'); b.className = 'banner';
-  b.textContent = `${msgs.length} résultat(s) pour « ${q} »`;
+  b.textContent = failed || `${msgs.length} résultat(s) pour « ${q} »`;
   const back = document.createElement('button'); back.textContent = 'Retour'; back.onclick = () => load(id);
   b.append(back); log.append(b, ...msgs.map(render));
 };
@@ -358,6 +362,7 @@ form.onsubmit = async e => {
 const composer = document.getElementById('composer'), input = composer.querySelector('textarea');
 const modeBar = document.getElementById('mode'), filesBar = document.getElementById('files');
 const fileInput = document.getElementById('file-input'), sendError = document.getElementById('send-error');
+const OFFLINE = 'Le bot ne répond pas : vérifie qu\'il est toujours lancé.';
 const drafts = {}; // texte commencé, par salon
 let mode = {}; // {}, { reply: message } ou { edit: message }
 
@@ -389,6 +394,7 @@ modeBar.querySelector('button').onclick = () => setMode({});
 
 function switchComposer(id) {
   composer.hidden = false;
+  showError('');
   if (id === current) return;
   setMode({});
   if (current) drafts[current] = input.value;
@@ -401,7 +407,7 @@ async function call(method, url, body) {
   try {
     const res = await fetch(url, { method, body, headers: { 'X-Viewer': '1' } });
     return res.ok ? '' : (await res.text()) || `Erreur ${res.status}`;
-  } catch { return 'Le bot ne répond pas : vérifie qu\'il est toujours lancé.'; }
+  } catch { return OFFLINE; }
 }
 
 const sendButton = composer.querySelector('[type=submit]');
@@ -409,6 +415,7 @@ composer.onsubmit = async e => {
   e.preventDefault();
   const id = current, { edit, reply } = mode, content = input.value.trim();
   if (sendButton.disabled || (!content && (edit || !fileInput.files.length))) return;
+  if (!edit && [...fileInput.files].reduce((n, f) => n + f.size, 0) > 100 * 1024 * 1024) { showError('Fichiers trop lourds : 100 Mo maximum par envoi.'); return; }
   const data = new FormData(); data.append('content', content);
   if (reply) data.append('reply', reply.id);
   if (!edit) for (const f of fileInput.files) data.append('files', f);

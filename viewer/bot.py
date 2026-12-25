@@ -8,6 +8,7 @@ import os
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 if sys.platform == "darwin":
@@ -69,7 +70,8 @@ NOTIFY_KEYWORDS = csv_env("NOTIFY_KEYWORDS")  # vide = tous les messages
 READABLE = (discord.TextChannel, discord.Thread, discord.VoiceChannel, discord.StageChannel)  # salons vocaux : leur chat texte
 MAX_CONTENT = 2000  # limites Discord pour un bot
 MAX_FILES = 10
-MAX_UPLOAD = 100 * 1024 * 1024  # par envoi ; Discord applique en plus sa propre limite par fichier
+MAX_UPLOAD = 100 * 1024 * 1024  # par envoi (aussi dans index.html) ; Discord applique en plus sa propre limite par fichier
+TOO_BIG = "Fichiers trop lourds : 100 Mo maximum par envoi."
 OFFLINE_SHOWN = 200  # ponytail: liste hors ligne tronquée, les gros serveurs en ont des milliers
 
 intents = discord.Intents.default()
@@ -201,10 +203,28 @@ def password_ok(header: str, password: str) -> bool:
     return hmac.compare_digest(given.encode(), password.encode())
 
 
+MAX_FAILURES = 10  # mots de passe faux par minute et par appareil
+failures: dict[str, list[float]] = {}
+
+
+def locked(ip: str, now: float) -> bool:
+    # ponytail: par IP ; derrière un proxy (Caddy) tout le monde partage la même, lire X-Forwarded-For si ça gêne
+    recent = [t for t in failures.pop(ip, []) if now - t < 60]
+    if recent:
+        failures[ip] = recent
+    return len(recent) >= MAX_FAILURES
+
+
 @web.middleware
 async def auth(request, handler):
-    if request.path not in PUBLIC and not password_ok(request.headers.get("Authorization", ""), PASSWORD):
-        return web.Response(status=401, headers={"WWW-Authenticate": 'Basic realm="viewer"'})
+    if request.path not in PUBLIC:
+        header, ip, now = request.headers.get("Authorization", ""), request.remote or "", time.monotonic()
+        if locked(ip, now):
+            return web.Response(status=429, text="Trop de mots de passe faux : réessaie dans une minute.", headers={"Retry-After": "60"})
+        if not password_ok(header, PASSWORD):
+            if header:  # sans en-tête, c'est juste le navigateur qui n'a pas encore demandé le mot de passe
+                failures.setdefault(ip, []).append(now)
+            return web.Response(status=401, headers={"WWW-Authenticate": 'Basic realm="viewer"'})
     # Le navigateur renvoie le mot de passe tout seul : sans cet en-tête, qu'un autre site ne peut pas ajouter,
     # n'importe quelle page ouverte pourrait écrire à ta place.
     if request.method not in ("GET", "HEAD") and "X-Viewer" not in request.headers:
@@ -213,6 +233,10 @@ async def auth(request, handler):
         return await handler(request)
     except discord.HTTPException as e:
         raise discord_error(e)
+    except (aiohttp.ClientConnectionError, asyncio.TimeoutError):
+        raise web.HTTPServiceUnavailable(text="Discord est injoignable : vérifie la connexion Internet du PC.")
+    except web.HTTPRequestEntityTooLarge:
+        raise web.HTTPBadRequest(text=TOO_BIG)
 
 
 async def index(_):
@@ -317,6 +341,8 @@ async def text_channel(request) -> discord.TextChannel | discord.Thread:
     except ValueError:
         raise web.HTTPBadRequest()
     channel = client.get_channel(cid)
+    if channel is None and not client.is_ready():
+        raise web.HTTPServiceUnavailable(text="Le bot n'est pas encore connecté à Discord : réessaie dans un instant.")
     if channel is None:  # fil archivé : pas en cache
         try:
             channel = await client.fetch_channel(cid)
@@ -595,9 +621,15 @@ def make_app() -> web.Application:
     return app
 
 
+def config_error(text: str):
+    """Arrêt sans code d'erreur : inutile que le démarrage automatique du Mac relance le bot tant que rien n'est corrigé."""
+    print(text)
+    raise SystemExit(0)
+
+
 async def main():
     if not TOKEN or not PASSWORD:
-        raise SystemExit("Définis DISCORD_TOKEN et VIEWER_PASSWORD (dans le fichier .env).")
+        config_error("Définis DISCORD_TOKEN et VIEWER_PASSWORD (dans le fichier .env).")
     runner = web.AppRunner(make_app())
     await runner.setup()
     try:
@@ -623,9 +655,9 @@ async def main():
         async with aiohttp.ClientSession() as http, client:
             await client.start(TOKEN)
     except discord.LoginFailure:
-        raise SystemExit("Discord refuse le token : vérifie DISCORD_TOKEN dans le fichier .env.")
+        config_error("Discord refuse le token : vérifie DISCORD_TOKEN dans le fichier .env.")
     except discord.PrivilegedIntentsRequired:
-        raise SystemExit(
+        config_error(
             "Discord refuse la connexion : active les options du bot dans le Developer Portal\n"
             "(https://discord.com/developers/applications > ton appli > Bot > Privileged Gateway Intents) :\n"
             "  - Presence Intent\n  - Server Members Intent\n  - Message Content Intent\n"

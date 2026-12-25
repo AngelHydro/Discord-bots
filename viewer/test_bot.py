@@ -143,7 +143,8 @@ async def test_write():
         async with c.post(url, data=form, headers=good) as r:
             assert r.status == 400
 
-        for error, expected in ((refused(403, discord.Forbidden), 403), (refused(413), 400), (refused(500), 502)):
+        for error, expected in ((refused(403, discord.Forbidden), 403), (refused(413), 400), (refused(500), 502),
+                                (aiohttp.ClientConnectionError(), 503)):
             ch.fail = error
             assert await status("POST", url, content="x") == expected
 
@@ -155,8 +156,27 @@ async def test_write():
         assert await status("DELETE", url + "/404") == 404
         assert ch.log == [("edit", 1, "corrigé"), ("delete", 1)]
 
+        # Trop de mots de passe faux : même le bon est refusé, pendant une minute
+        assert not bot.failures  # l'absence de mot de passe ne compte pas
+        for _ in range(bot.MAX_FAILURES):
+            assert await status("GET", "/", headers={"Authorization": h("x:faux")}) == 401
+        assert await status("GET", "/") == 429
+        bot.failures.update({ip: [t - 61 for t in ts] for ip, ts in bot.failures.items()})
+        assert await status("GET", "/") == 200 and not bot.failures
+
+    bot.MAX_UPLOAD = 1000
+    async with TestClient(TestServer(bot.make_app())) as c:
+        async with c.post(url, data={"content": "x" * 5000}, headers=good) as r:
+            assert (r.status, await r.text()) == (400, bot.TOO_BIG)
+
 
 asyncio.run(test_write())
+bot.TOKEN = ""
+try:
+    asyncio.run(bot.main())
+    raise AssertionError("aurait dû s'arrêter")
+except SystemExit as e:
+    assert e.code == 0  # erreur de configuration : launchd ne relance pas en boucle
 mentions = bot.client.allowed_mentions.to_dict()["parse"]
 assert "everyone" not in mentions and "roles" not in mentions and "users" in mentions
 print("ok")
